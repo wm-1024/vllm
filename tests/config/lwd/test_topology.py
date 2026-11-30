@@ -386,6 +386,49 @@ def test_edge_share_omitted_links_derive_full_mesh_then_fail_scene() -> None:
         LwdTopology.from_dict(raw)
 
 
+@pytest.mark.parametrize("scene", ["single_instance", "cloud_share", "lwd_cluster"])
+def test_scene_labels_share_one_full_mesh_family(scene: str) -> None:
+    """The shape comes from the instance lists; the scene label does not
+    constrain it (edge_share is the only structural exception)."""
+    raw = cloud_reuse(1)
+    raw["deployment"]["scene"] = scene
+    topology = LwdTopology.from_dict(raw)
+    assert len(topology.instance_links) == 2
+
+
+@pytest.mark.parametrize(
+    "role,match",
+    [
+        ("edges", "each edge instance"),
+        ("clouds", "each cloud instance"),
+    ],
+)
+def test_multi_connection_requires_coordination_on_every_instance(
+    role: str, match: str
+) -> None:
+    raw = topology_payload("s4_lwd_cluster_1dp.yaml")
+    raw[role][0].pop("coordination")
+    with pytest.raises(ValueError, match=match):
+        LwdTopology.from_dict(raw)
+
+
+def test_single_connection_keeps_coordination_optional() -> None:
+    """One edge and one cloud: coordination stays optional (scene labels
+    never forced it for single_instance, and structure keeps it that way)."""
+    raw = cloud_reuse(1)
+    raw["edges"].pop()
+    raw["deployment"]["edges_num"] = 1
+    for dp in raw["clouds"][0]["dp"]:
+        dp["ranks"] = [r - 1 for r in dp["ranks"]]
+    raw["deployment"]["hccl_world_size"] = 9
+    topology = LwdTopology.from_dict(raw)
+    assert len(topology.instance_links) == 1
+    assert topology.edges[0].coordination is not None
+    del raw["edges"][0]["coordination"]
+    del raw["clouds"][0]["coordination"]
+    assert LwdTopology.from_dict(raw).edges[0].coordination is None
+
+
 @pytest.mark.parametrize(
     "links,match",
     [

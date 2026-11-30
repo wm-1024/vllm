@@ -62,6 +62,9 @@ def _topology(shape: tuple[str, int, int]) -> LwdTopology:
     """
     scene, edges, clouds = shape
     shared_edge = scene == "edge_share"
+    # Multi-connection topologies require enabled coordination (with an
+    # advertised coord_port on every cloud DP); 1E1C keeps it optional.
+    coordinated = scene != "edge_share" and (edges > 1 or clouds > 1)
     edge_entries = [
         {
             "id": edge_id,
@@ -72,6 +75,7 @@ def _topology(shape: tuple[str, int, int]) -> LwdTopology:
                     "ranks": [0] if shared_edge else [edge_id],
                 }
             ],
+            **({"coordination": {"enabled": True}} if coordinated else {}),
         }
         for edge_id in range(edges)
     ]
@@ -85,8 +89,10 @@ def _topology(shape: tuple[str, int, int]) -> LwdTopology:
                     "addr": "127.0.0.1",
                     "ranks": [cloud_base + cloud_id],
                     "ctrl_port": 5550 + cloud_id,
+                    **({"coord_port": 8100 + cloud_id} if coordinated else {}),
                 }
             ],
+            **({"coordination": {"enabled": True}} if coordinated else {}),
         }
         for cloud_id in range(clouds)
     ]

@@ -67,7 +67,7 @@ def _payload(
                 "tenant_key_file": "/run/secrets/edge-cloud-tenant-key",
                 "connect_timeout": 5.0,
             }
-            if scene == "cloud_share":
+            if len(edges) > 1:
                 edge["coordination"]["consumer_id"] = "enterprise-a"
         for cloud in clouds:
             cloud["coordination"] = {"enabled": True, "listen_host": "0.0.0.0"}
