@@ -117,6 +117,11 @@ class LwdHostDataPlane:
 class LwdDeployment:
     mode: Annotated[int, Field(strict=True, ge=0, le=0)]
     scene: Literal["single_instance", "edge_share", "cloud_share", "lwd_cluster"]
+    """Deployment shape. "edge_share" is the structural exception (edge
+    instances share one rank allocation and links are one-to-one). The other
+    three scenes form one full-mesh family: they are kept as labels for
+    digest compatibility, but the logical shape (edge/cloud counts) is
+    derived from the instance lists, not constrained by the label."""
     edges_num: LwdCount
     clouds_num: LwdCount
     hccl_world_size: LwdCount | None = None
@@ -662,27 +667,6 @@ class LwdTopology:
         """Validate logical instance shape, independently of physical host count."""
         scene = self.deployment.scene
         edge_count, cloud_count = len(self.edges), len(self.clouds)
-        if scene == "single_instance" and (edge_count, cloud_count) != (1, 1):
-            raise ValueError("[LWD] single_instance requires one edge and one cloud")
-        if scene == "cloud_share" and (edge_count < 2 or cloud_count != 1):
-            raise ValueError("[LWD] cloud_share requires multiple edges and one cloud")
-        if scene == "lwd_cluster" and cloud_count < 2:
-            raise ValueError("[LWD] lwd_cluster requires at least two clouds")
-        # Coordination may be enabled explicitly in every scene. Shared and
-        # multi-cloud scenes require it for every instance.
-        if scene in ("cloud_share", "lwd_cluster"):
-            for edge in self.edges:
-                if edge.coordination is None or not edge.coordination.enabled:
-                    raise ValueError(
-                        f"[LWD] {scene} requires each edge instance to have "
-                        "an enabled coordination block"
-                    )
-            for cloud in self.clouds:
-                if cloud.coordination is None or not cloud.coordination.enabled:
-                    raise ValueError(
-                        f"[LWD] {scene} requires each cloud instance to have "
-                        "an enabled coordination block"
-                    )
         if scene == "edge_share":
             if edge_count != cloud_count or cloud_count < 2:
                 raise ValueError(
@@ -694,13 +678,34 @@ class LwdTopology:
                 or len({link.cloud for link in self.instance_links}) != cloud_count
             ):
                 raise ValueError("[LWD] edge_share requires one-to-one instance links")
-        elif set(self.instance_links) != {
-            LwdLink(edge.id, cloud.id) for edge in self.edges for cloud in self.clouds
-        }:
-            raise ValueError(
-                "[LWD] Scene requires full-mesh instance_links; "
-                "missing pair or isolated instance"
-            )
+        else:
+            # single_instance/cloud_share/lwd_cluster form one full-mesh
+            # family: the shape is derived from the instance lists and not
+            # constrained by the scene label.
+            if set(self.instance_links) != {
+                LwdLink(edge.id, cloud.id) for edge in self.edges for cloud in self.clouds
+            }:
+                raise ValueError(
+                    "[LWD] Scene requires full-mesh instance_links; "
+                    "missing pair or isolated instance"
+                )
+            # Coordination may be enabled explicitly in every scene;
+            # multi-connection topologies require it for every instance.
+            if edge_count > 1 or cloud_count > 1:
+                for edge in self.edges:
+                    if edge.coordination is None or not edge.coordination.enabled:
+                        raise ValueError(
+                            "[LWD] Topologies with multiple edge or cloud "
+                            "instances require each edge instance to have "
+                            "an enabled coordination block"
+                        )
+                for cloud in self.clouds:
+                    if cloud.coordination is None or not cloud.coordination.enabled:
+                        raise ValueError(
+                            "[LWD] Topologies with multiple edge or cloud "
+                            "instances require each cloud instance to have "
+                            "an enabled coordination block"
+                        )
 
     def connections(self, role: str, instance_id: int) -> tuple[LwdDPConnection, ...]:
         """Describe every DP connection for an instance without opening sockets."""
