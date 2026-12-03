@@ -104,7 +104,7 @@ def test_api_requires_edge_share_topology_but_is_optional_for_centralized(
     with pytest.raises(ValueError, match="scene=edge_share"):
         LwdConfig.from_dict(
             {
-                "path": str(lwd_yaml_dir / "s3_cloud_share_1dp.yaml"),
+                "path": str(lwd_yaml_dir / "s3_shared_cloud_1dp.yaml"),
                 "role": "edge",
                 "instance_id": 0,
             },

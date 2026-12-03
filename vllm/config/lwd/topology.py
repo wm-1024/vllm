@@ -143,7 +143,12 @@ the yaml may describe larger plans."""
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
 class LwdDeployment:
     mode: Annotated[int, Field(strict=True, ge=0, le=0)]
-    scene: Literal["single_instance", "edge_share", "cloud_share", "lwd_cluster"]
+    scene: Literal["edge_share", "lwd_cluster"]
+    """Deployment shape. "edge_share" is the structural exception (edge
+    instances share one rank allocation and links are one-to-one);
+    "lwd_cluster" is the one full-mesh family, whose logical shape
+    (edge/cloud counts) is derived from the instance lists, not constrained
+    by the label."""
     edges_num: LwdCount
     clouds_num: LwdCount
     hccl_world_size: LwdCount | None = None
@@ -274,7 +279,7 @@ class LwdControlPlaneConfig:
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
 class LwdCoordination:
-    """Prefix-cache coordination block, embedded per instance for cloud_share."""
+    """Prefix-cache coordination block, embedded per instance for lwd_cluster."""
 
     enabled: StrictBool = False
     # Edge-side fields
@@ -731,37 +736,6 @@ class LwdTopology:
         assert self.instance_links is not None
         scene = self.deployment.scene
         edge_count, cloud_count = len(self.edges), len(self.clouds)
-        if scene == "single_instance" and (edge_count, cloud_count) != (1, 1):
-            raise ValueError("[LWD] single_instance requires one edge and one cloud")
-        # A single-edge cloud_share is the degenerate form of the shared
-        # cloud pipeline: it runs the same coordination machinery (the
-        # scene below still requires enabled coordination blocks) and the
-        # same multi-edge request routing, so a deployment can verify the
-        # whole cloud_share pipeline with one instance and grow by adding
-        # edges — mirroring the degenerate single-pair edge_share form.
-        if scene == "cloud_share" and (edge_count < 1 or cloud_count != 1):
-            raise ValueError(
-                "[LWD] cloud_share requires at least one edge and one cloud"
-            )
-        # lwd_cluster has no minimum-count check beyond the type-level
-        # edges_num/clouds_num >= 1: a 1-edge + 1-cloud deployment is the
-        # degenerate form of the full-mesh pipeline, usable for verification
-        # and gradual scale-out.
-        # Coordination may be enabled explicitly in every scene. Shared and
-        # multi-cloud scenes require it for every instance.
-        if scene in ("cloud_share", "lwd_cluster"):
-            for edge in self.edges:
-                if edge.coordination is None or not edge.coordination.enabled:
-                    raise ValueError(
-                        f"[LWD] {scene} requires each edge instance to have "
-                        "an enabled coordination block"
-                    )
-            for cloud in self.clouds:
-                if cloud.coordination is None or not cloud.coordination.enabled:
-                    raise ValueError(
-                        f"[LWD] {scene} requires each cloud instance to have "
-                        "an enabled coordination block"
-                    )
         if scene == "edge_share":
             # A single pair is the degenerate form of the shared-edge
             # pipeline: it runs the attach frontend machinery and the
@@ -780,13 +754,35 @@ class LwdTopology:
                 or len({link.cloud for link in self.instance_links}) != cloud_count
             ):
                 raise ValueError("[LWD] edge_share requires one-to-one instance links")
-        elif set(self.instance_links) != {
-            LwdLink(edge.id, cloud.id) for edge in self.edges for cloud in self.clouds
-        }:
-            raise ValueError(
-                "[LWD] Scene requires full-mesh instance_links; "
-                "missing pair or isolated instance"
-            )
+        else:
+            # lwd_cluster is the one full-mesh family: the shape is derived
+            # from the instance lists, not constrained by the scene label.
+            if set(self.instance_links) != {
+                LwdLink(edge.id, cloud.id)
+                for edge in self.edges
+                for cloud in self.clouds
+            }:
+                raise ValueError(
+                    "[LWD] Scene requires full-mesh instance_links; "
+                    "missing pair or isolated instance"
+                )
+            # Coordination may be enabled explicitly in every scene;
+            # multi-connection topologies require it for every instance.
+            if edge_count > 1 or cloud_count > 1:
+                for edge in self.edges:
+                    if edge.coordination is None or not edge.coordination.enabled:
+                        raise ValueError(
+                            "[LWD] Topologies with multiple edge or cloud "
+                            "instances require each edge instance to have "
+                            "an enabled coordination block"
+                        )
+                for cloud in self.clouds:
+                    if cloud.coordination is None or not cloud.coordination.enabled:
+                        raise ValueError(
+                            "[LWD] Topologies with multiple edge or cloud "
+                            "instances require each cloud instance to have "
+                            "an enabled coordination block"
+                        )
 
     def connections(self, role: str, instance_id: int) -> tuple[LwdDPConnection, ...]:
         """Describe every DP connection for an instance without opening sockets."""
@@ -913,11 +909,10 @@ def diff_topology(
     contiguous instance ids, link completeness) already ran. The rules, in
     order:
 
-    * R0 the scene stays the same — and only Host deployment scenes have
-      runtime-update semantics: ``edge_share`` adds whole edge/cloud pairs,
-      ``cloud_share`` adds edges, and ``lwd_cluster`` adds either role with
-      full-mesh links. A same-shape ``single_instance`` file parses clean,
-      so the scene must be compared explicitly;
+    * R0 the scene stays the same: ``edge_share`` (the single structural
+      exception) adds whole edge/cloud pairs; ``lwd_cluster`` (the one
+      full-mesh family) adds either role, so only a scene flip is a plan
+      change;
     * R1 global blocks are frozen (see ``_frozen_blocks``): they size the
       realized pools (``up_buffer_size``), seed channel scrambling and
       configure the control plane — none can be applied retroactively;
@@ -930,10 +925,11 @@ def diff_topology(
       any existing instance (the old-branch ``control_url_map``
       exemption targeted a field this schema retired);
     * R3 links are addition-only: a swap of realized links is a change;
-    * R4 the addition shape is the scene's: edge_share adds whole
+    * R4 the addition shape is the family's: edge_share adds whole
       instance pairs and a new link may not cross old and new instances
-      (one-to-one); cloud_share adds edges only and every new link MUST
-      cross (new edge -> the existing cloud), per the full-mesh scene.
+      (one-to-one); the full-mesh family adds either role and the layout
+      validation (full-mesh completeness) already pins the link set, so no
+      shape-specific check is needed.
 
     Instance ids are append-only by construction: layout validation
     requires ids unique and contiguous from 0, so a valid addition can
@@ -942,16 +938,9 @@ def diff_topology(
         return LwdTopologyIncrement((), (), (), new)
     if old.deployment.scene != new.deployment.scene:
         return LwdTopologyUpdateRejected(
-            f"scene changed: {old.deployment.scene} -> {new.deployment.scene}"
-        )
-    if old.deployment.scene not in (
-        "edge_share",
-        "cloud_share",
-        "lwd_cluster",
-    ):
-        return LwdTopologyUpdateRejected(
-            f"scene {old.deployment.scene} has no runtime-update "
-            "semantics; restart the engine to change its plan"
+            f"scene changed: {old.deployment.scene} -> "
+            f"{new.deployment.scene}; restart the engine to change "
+            "its plan"
         )
     frozen_old = _frozen_blocks(old)
     frozen_new = _frozen_blocks(new)
@@ -1014,30 +1003,16 @@ def diff_topology(
                 f"additions must be instance pairs: {len(new_edge_ids)} "
                 f"edge(s) vs {len(new_cloud_ids)} cloud(s)"
             )
-    elif old.deployment.scene == "cloud_share":
-        if new_cloud_ids:
-            return LwdTopologyUpdateRejected(
-                f"cloud_share additions are edges only; new cloud(s) "
-                f"{list(new_cloud_ids)} (restart the cloud to change its "
-                "own plan)"
-            )
-        for link in added_links:
-            if link.edge not in new_edge_ids or link.cloud not in old_clouds:
-                return LwdTopologyUpdateRejected(
-                    f"a cloud_share addition links every new edge to the "
-                    f"existing cloud; got edge {link.edge} - cloud "
-                    f"{link.cloud}"
-                )
-    # lwd_cluster needs no shape-specific check: the full-mesh scene
-    # validation already enforces that every new edge links every cloud
-    # and every new cloud is linked from every edge.
+    # The full-mesh family (lwd_cluster) needs no shape-specific check:
+    # layout validation already enforces that every new edge links every
+    # cloud and every new cloud is linked from every edge.
     connections: list[LwdDPConnection] = []
     for link in added_links:
-        # Filter by the link's cloud: in lwd_cluster a new cloud means
-        # existing edges gain a connection to it, and `connections("edge",
-        # edge)` returns ALL of that edge's pairs — only the one to this
-        # link's cloud is new. In edge_share/cloud_share the filter is a
-        # no-op (a new edge's every connection is new).
+        # Filter by the link's cloud: in the full-mesh family a new cloud
+        # means existing edges gain a connection to it, and `connections(
+        # "edge", edge)` returns ALL of that edge's pairs — only the one to
+        # this link's cloud is new. In edge_share the filter is a no-op (a
+        # new edge's every connection is new).
         edge_conns = new.connections("edge", link.edge)
         connections.extend(
             conn for conn in edge_conns if conn.connection_id.cloud_id == link.cloud

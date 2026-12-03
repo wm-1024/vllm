@@ -161,18 +161,17 @@ class LwdBaseEngineCore(EngineCoreProc):
 
     def _lwd_topology_watch_enabled(self) -> bool:
         """The shared side of a scene watches its plan: the edge engine in
-        edge_share (clouds are added to the running shared engine), the
-        cloud engine in cloud_share (edges are added to the running shared
-        cloud). In lwd_cluster BOTH sides watch — each edge engine detects
-        new clouds to connect to, each cloud engine detects new edges to
-        accept; each applies only the connections of its own instance
-        (see the apply hooks). Device comm never watches — the HCCL path
-        stays untouched."""
+        edge_share (clouds are added to the running shared engine); in
+        lwd_cluster BOTH sides watch — each edge engine detects new clouds
+        to connect to, each cloud engine detects new edges to accept; each
+        applies only the connections of its own instance (see the apply
+        hooks). Device comm never watches — the HCCL path stays
+        untouched."""
         scene = self.lwd_config.topology.deployment.scene
-        if scene == "lwd_cluster":
-            return self.lwd_config.topology.is_host_comm
-        watched = "edge_share" if self.lwd_config.role == "edge" else "cloud_share"
-        return self.lwd_config.topology.is_host_comm and scene == watched
+        return self.lwd_config.topology.is_host_comm and (
+            scene == "lwd_cluster"
+            or (scene == "edge_share" and self.lwd_config.role == "edge")
+        )
 
     def _lwd_start_topology_watch(self) -> None:
         """Start the mtime poll thread: it owns nothing but the stat and

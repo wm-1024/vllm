@@ -44,12 +44,12 @@ SCHED_PATH = (
 
 # 1E1C edge_share: two one-to-one pairs (edge i -> cloud i).
 EDGE_SHARE = ("edge_share", 2, 2)
-# 2E1C cloud_share: two edges sharing one cloud, full mesh.
-CLOUD_SHARE = ("cloud_share", 2, 1)
+# 2E1C lwd_cluster: two edges sharing one cloud, full mesh.
+SHARED_CLOUD = ("lwd_cluster", 2, 1)
 # 2E2C lwd_cluster: full mesh.
 LWD_CLUSTER = ("lwd_cluster", 2, 2)
-# 1E1C single instance.
-SINGLE_INSTANCE = ("single_instance", 1, 1)
+# 1E1C lwd_cluster: a single edge/cloud pair.
+SINGLE_PAIR = ("lwd_cluster", 1, 1)
 
 
 def _topology(shape: tuple[str, int, int]) -> LwdTopology:
@@ -62,6 +62,9 @@ def _topology(shape: tuple[str, int, int]) -> LwdTopology:
     """
     scene, edges, clouds = shape
     shared_edge = scene == "edge_share"
+    # Multi-connection topologies require enabled coordination (with an
+    # advertised coord_port on every cloud DP); 1E1C keeps it optional.
+    coordinated = scene != "edge_share" and (edges > 1 or clouds > 1)
     edge_entries = [
         {
             "id": edge_id,
@@ -72,6 +75,7 @@ def _topology(shape: tuple[str, int, int]) -> LwdTopology:
                     "ranks": [0] if shared_edge else [edge_id],
                 }
             ],
+            **({"coordination": {"enabled": True}} if coordinated else {}),
         }
         for edge_id in range(edges)
     ]
@@ -85,8 +89,10 @@ def _topology(shape: tuple[str, int, int]) -> LwdTopology:
                     "addr": "127.0.0.1",
                     "ranks": [cloud_base + cloud_id],
                     "ctrl_port": 5550 + cloud_id,
+                    **({"coord_port": 8100 + cloud_id} if coordinated else {}),
                 }
             ],
+            **({"coordination": {"enabled": True}} if coordinated else {}),
         }
         for cloud_id in range(clouds)
     ]
@@ -144,23 +150,23 @@ class TestAttachSceneValidation:
             _lwd(EDGE_SHARE, "edge", 1, api_server_rpc_port=self.RPC)
 
     def test_decoupled_scenes_reject_attach(self) -> None:
-        # Attachment remains an edge_share feature; cloud_share and
-        # lwd_cluster do not acquire frontend pairing semantics.
-        for shape in (CLOUD_SHARE, LWD_CLUSTER):
+        # Attachment remains an edge_share feature; non-edge_share scenes
+        # do not acquire frontend pairing semantics.
+        for shape in (SHARED_CLOUD, LWD_CLUSTER):
             with pytest.raises(ValueError, match="scene=edge_share"):
                 _lwd(shape, "edge", 1, api_server_attach=self.ATTACH)
 
     def test_decoupled_scenes_keep_primary_rules(self) -> None:
         with pytest.raises(ValueError, match="non-primary"):
-            _lwd(CLOUD_SHARE, "edge", 0, api_server_attach=self.ATTACH)
+            _lwd(SHARED_CLOUD, "edge", 0, api_server_attach=self.ATTACH)
         with pytest.raises(ValueError, match="scene=edge_share"):
-            _lwd(CLOUD_SHARE, "edge", 0, api_server_rpc_port=self.RPC)
+            _lwd(SHARED_CLOUD, "edge", 0, api_server_rpc_port=self.RPC)
         with pytest.raises(ValueError, match="instance_id=0"):
             _lwd(LWD_CLUSTER, "edge", 1, api_server_rpc_port=self.RPC)
 
-    def test_single_instance_scene_rejects_attach(self) -> None:
+    def test_single_pair_scene_rejects_attach(self) -> None:
         with pytest.raises(ValueError, match="scene=edge_share"):
-            _lwd(SINGLE_INSTANCE, "edge", 0, api_server_attach=self.ATTACH)
+            _lwd(SINGLE_PAIR, "edge", 0, api_server_attach=self.ATTACH)
 
     def test_cloud_role_rejects_attach(self) -> None:
         with pytest.raises(ValueError, match="edge instances only"):
@@ -177,9 +183,9 @@ class TestAttachSceneValidation:
             )
 
     def test_unrequested_api_config_accepts_any_identity(self) -> None:
-        # No API options: validation is inert (single-instance identity
+        # No API options: validation is inert (a single-pair identity
         # without attach flags must construct cleanly).
-        _lwd(SINGLE_INSTANCE, "edge", 0)
+        _lwd(SINGLE_PAIR, "edge", 0)
 
 
 def _load_attach_fn(fn_name: str, **dependencies: Any) -> Any:

@@ -20,7 +20,7 @@ from lwd_config_under_test import (
     resolve_lwd_config,
 )
 
-FIXTURE_NAME = "s3_cloud_share_2dp.yaml"
+FIXTURE_NAME = "s3_shared_cloud_2dp.yaml"
 StartupEntry = tuple[Callable[[], None], SimpleNamespace, Mock]
 
 
@@ -102,7 +102,7 @@ def test_explicit_lwd_startup_loads_selected_role(
 ) -> None:
     run, args, resolver = startup_entry
     path = tmp_path / "topology.yaml"
-    path.write_bytes((lwd_yaml_dir / "s1_single_instance_1dp.yaml").read_bytes())
+    path.write_bytes((lwd_yaml_dir / "s1_pair_1dp.yaml").read_bytes())
     args.additional_config = {
         "lwd_config": {"path": str(path), "role": role, "instance_id": 0}
     }
@@ -190,7 +190,7 @@ def test_invalid_entry_fails_during_configuration(
     change: dict, match: str, lwd_yaml_dir: Path
 ) -> None:
     entry = {
-        "path": str(lwd_yaml_dir / "s1_single_instance_1dp.yaml"),
+        "path": str(lwd_yaml_dir / "s1_pair_1dp.yaml"),
         "role": "edge",
         "instance_id": 0,
         **change,
@@ -204,7 +204,7 @@ def test_legacy_entry_coordination_is_rejected(lwd_yaml_dir: Path) -> None:
         resolve_lwd_config(
             {
                 "lwd_config": {
-                    "path": str(lwd_yaml_dir / "s1_single_instance_1dp.yaml"),
+                    "path": str(lwd_yaml_dir / "s1_pair_1dp.yaml"),
                     "role": "edge",
                     "instance_id": 0,
                     "coordination": {"enabled": False},
@@ -221,7 +221,7 @@ def test_legacy_top_level_coordination_is_rejected(
     raw: dict[str, object] = {"lwd_coordination": {"enabled": False}}
     if with_entry:
         raw["lwd_config"] = {
-            "path": str(lwd_yaml_dir / "s1_single_instance_1dp.yaml"),
+            "path": str(lwd_yaml_dir / "s1_pair_1dp.yaml"),
             "role": "edge",
             "instance_id": 0,
         }
@@ -260,7 +260,7 @@ def test_absent_coordination_stays_disabled(lwd_yaml_dir: Path) -> None:
     selected = resolve_lwd_config(
         {
             "lwd_config": {
-                "path": str(lwd_yaml_dir / "s1_single_instance_1dp.yaml"),
+                "path": str(lwd_yaml_dir / "s1_pair_1dp.yaml"),
                 "role": "cloud",
                 "instance_id": 0,
             }

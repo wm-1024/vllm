@@ -60,14 +60,16 @@ def _payload(
         payload["instance_links"] = [
             {"edge": edge, "cloud": cloud} for edge, cloud in links
         ]
-    if scene in ("cloud_share", "lwd_cluster"):
+    if scene == "lwd_cluster" and (len(edges) > 1 or len(clouds) > 1):
+        # Full-mesh with more than one instance demands an enabled
+        # coordination block per instance (see `_validate_scene`).
         for edge in edges:
             edge["coordination"] = {
                 "enabled": True,
                 "tenant_key_file": "/run/secrets/edge-cloud-tenant-key",
                 "connect_timeout": 5.0,
             }
-            if scene == "cloud_share":
+            if len(edges) > 1:
                 edge["coordination"]["consumer_id"] = "enterprise-a"
         for cloud in clouds:
             cloud["coordination"] = {"enabled": True, "listen_host": "0.0.0.0"}
@@ -76,8 +78,8 @@ def _payload(
 
 # Only repeated field names are assembled; ranks, ports and links stay explicit.
 PAYLOADS: dict[str, dict[str, Any]] = {
-    "s1_single_instance_1dp.yaml": _payload(
-        "single_instance",
+    "s1_pair_1dp.yaml": _payload(
+        "lwd_cluster",
         9,
         [
             _instance(0, "10.0.0.1", [[0]]),
@@ -87,8 +89,8 @@ PAYLOADS: dict[str, dict[str, Any]] = {
         ],
         [(0, 0)],
     ),
-    "s1_single_instance_2dp.yaml": _payload(
-        "single_instance",
+    "s1_pair_2dp.yaml": _payload(
+        "lwd_cluster",
         9,
         [
             _instance(0, "10.0.0.1", [[0], [0]]),
@@ -124,8 +126,8 @@ PAYLOADS: dict[str, dict[str, Any]] = {
         ],
         [(0, 0), (1, 1)],
     ),
-    "s3_cloud_share_1dp.yaml": _payload(
-        "cloud_share",
+    "s3_shared_cloud_1dp.yaml": _payload(
+        "lwd_cluster",
         10,
         [
             _instance(0, "10.0.0.1", [[0]]),
@@ -136,8 +138,8 @@ PAYLOADS: dict[str, dict[str, Any]] = {
         ],
         [(0, 0), (1, 0)],
     ),
-    "s3_cloud_share_2dp.yaml": _payload(
-        "cloud_share",
+    "s3_shared_cloud_2dp.yaml": _payload(
+        "lwd_cluster",
         10,
         [
             _instance(0, "10.0.0.1", [[0], [0]]),

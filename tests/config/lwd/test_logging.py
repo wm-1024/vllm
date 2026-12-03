@@ -16,7 +16,7 @@ from sample_topologies import topology_payload
 def test_log_contains_complete_selected_config_without_reading_key_contents(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, role: str, identity: int
 ) -> None:
-    raw = topology_payload("s3_cloud_share_1dp.yaml")
+    raw = topology_payload("s3_shared_cloud_1dp.yaml")
     raw["feature_ctrl"] = {
         "enable_early_recv": True,
         "scramble": {

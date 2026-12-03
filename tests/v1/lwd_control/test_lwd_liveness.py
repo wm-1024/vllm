@@ -381,7 +381,7 @@ def test_gate_rejects_when_the_requests_edge_has_no_adopted_cloud(
 def test_gate_admits_a_bare_id_on_a_standalone_nonzero_edge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Regression (cloud_share drill): a standalone edge engine whose
+    """Regression (shared-cloud drill): a standalone edge engine whose
     instance id is NOT 0 serves bare request ids. The gate used to derive
     the edge from the id string, and ``parse_edge_id`` defaults an
     unparsable id to edge 0 — on edge 1 no connection matched and every
