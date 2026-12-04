@@ -295,6 +295,7 @@ steps:
     - image-build-cpu
   timeout_in_minutes: 35
   source_file_dependencies:
+    - vllm/v1/lwd_comm/data_comm/
     - vllm/v1/lwd_control/control_scheduler/lwd_base_engine.py
     - vllm/v1/lwd_control/lwd_comm/lwd_control_plane.py
     - vllm/v1/lwd_control/lwd_comm/lwd_control_plane_factory.py
@@ -307,6 +308,7 @@ steps:
     - vllm/v1/worker/gpu/spec_decode/__init__.py
     - vllm/v1/worker/gpu/spec_decode/target_dependent_ar/speculator.py
     - tests/v1/lwd_control/conftest.py
+    - tests/v1/lwd_comm/
     - tests/v1/lwd_control/test_lwd_ctrl_plane_qos.py
     - tests/v1/lwd_control/test_lwd_edge_seat_billing.py
     - tests/v1/lwd_control/test_lwd_handshake.py
@@ -319,6 +321,7 @@ steps:
     - pip install -v -e ../vllm-ascend --no-build-isolation --no-deps
     - >-
       pytest -v -s
+      v1/lwd_comm/test_ucx_shm.py
       v1/lwd_control/test_lwd_ctrl_plane_qos.py
       v1/lwd_control/test_lwd_edge_seat_billing.py
       v1/lwd_control/test_lwd_handshake.py

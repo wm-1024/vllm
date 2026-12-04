@@ -66,7 +66,6 @@ LOG_TAG = "[lwd-hc]"  # log prefix
 
 _IDLE_EXIT_S = 30.0
 _CTL_BACKLOG = 8
-_CTL_PROTO = 2  # ctl protocol version; engine validates via PING, kills on mismatch
 
 
 def _pack_fds(fds: list) -> bytes:
@@ -177,6 +176,8 @@ class _Session:
 
     def on_recv_done(self, op_id: int, block_idx: int):
         def cb(op) -> None:  # noqa: ANN001
+            # Posting the completion transfers the block to the engine on
+            # both success and error. Only CMD_RECV_RELEASE returns it.
             self._cpl(
                 shm.CPL_RECV_DONE,
                 op_id=op_id,
@@ -184,9 +185,6 @@ class _Session:
                 err=0 if op.error is None else 1,
                 block_idx=block_idx,
             )
-            if op.error is not None:
-                self._free_recv.put(block_idx)
-                self._serve_pending_recvs()
 
         return cb
 
@@ -290,10 +288,8 @@ class _Session:
         """Re-post pending RECVs in FIFO order whenever a free recv block
         appears.
 
-        The pump thread and lib IO callbacks may call this concurrently. The
-        per-operation atomicity of queue.Queue and deque guarantees neither
-        duplicates nor omissions: each loop iteration takes distinct blocks
-        and requests.
+        The pump owns both queues. Completion callbacks publish the result
+        and the engine returns the block through the command ring.
         """
         while self._pending_recvs:
             try:
@@ -386,7 +382,7 @@ class LwdUcxDaemon:
             LOG_TAG,
             self._path,
             os.getpid(),
-            _CTL_PROTO,
+            shm.PROTOCOL_VERSION,
         )
         while True:
             with self._lock:
@@ -460,7 +456,7 @@ class LwdUcxDaemon:
         if cmd == "PING":
             return {
                 "ok": True,
-                "proto": _CTL_PROTO,
+                "proto": shm.PROTOCOL_VERSION,
                 "sessions": len(self._sessions),
             }, []
         if cmd == "ATTACH":
