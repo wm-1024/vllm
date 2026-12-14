@@ -215,6 +215,7 @@ class LwdCloudModelRunnerMixin(GPUModelRunner):
             # package or ship the DOWN hidden tensor. c2e carries the ids and
             # the edge delivers them without the lm_head reconstruction.
             return sampler_output, num_sampled, num_rejected
+        downb_started = self.lwd_itl.stamp()
         sample_hidden_states = hidden_states[input_batch.logits_indices]
         valid_rows = input_batch.idx_mapping_np >= 0
         num_draft = input_batch.num_draft_tokens_per_req
@@ -236,6 +237,7 @@ class LwdCloudModelRunnerMixin(GPUModelRunner):
                 ),
                 input_batch,
             )
+        self.lwd_itl.lap("downb", downb_started)
         return sampler_output, num_sampled, num_rejected
 
     def take_lwd_pending_down_payload(self) -> list[LwdDownPayload] | None:
