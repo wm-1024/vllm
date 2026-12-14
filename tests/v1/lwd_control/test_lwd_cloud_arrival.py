@@ -415,6 +415,43 @@ def test_visible_set_restores_native_deferred_and_kv_holding_queues(
     assert scheduler.deferred_waiting == {visible_deferred, hidden_kv, visible_kv}
 
 
+def test_visible_set_fast_path_matches_reassemble_semantics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With nothing hidden the step skips the park/reassemble passes, but
+    the observable result must still match them: preempted requests stay at
+    the head of the waiting queue, the deferred set is restored to the
+    pre-step union (a native discard does not drop a member), and the
+    kv-holding order is reversed exactly as the previous reassembly
+    produced it through prepend_requests."""
+    v1 = _request("v1")
+    r1 = _request("r1")
+    kv1 = _request("kv1")
+    kv2 = _request("kv2")
+    scheduler = _visible_set_scheduler([v1], [r1])
+    scheduler.kv_holding_waiting = FCFSRequestQueue([kv1, kv2])
+    scheduler.requests.update(
+        {request.request_id: request for request in (kv1, kv2)}
+    )
+    scheduler.deferred_waiting = {r1}
+
+    def native_schedule(self, throttle_prefills: bool = False) -> SchedulerOutput:
+        self.running = []
+        self.waiting = FCFSRequestQueue([v1, r1])
+        self.deferred_waiting.discard(r1)
+        out = SchedulerOutput.make_empty()
+        out.preempted_req_ids = {"v1"}
+        return out
+
+    monkeypatch.setattr(AsyncScheduler, "schedule", native_schedule)
+    scheduler._lwd_schedule(["v1", "r1", "kv1", "kv2"])
+
+    assert [r.request_id for r in scheduler.running] == []
+    assert [r.request_id for r in scheduler.waiting] == ["v1", "r1"]
+    assert [r.request_id for r in scheduler.kv_holding_waiting] == ["kv2", "kv1"]
+    assert scheduler.deferred_waiting == {r1}
+
+
 def test_preemption_recomputes_window_from_zero_and_clears_cap() -> None:
     request = _request(prompt=10, computed=4)
     scheduler = _scheduler(request)

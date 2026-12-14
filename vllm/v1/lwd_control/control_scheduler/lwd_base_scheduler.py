@@ -98,6 +98,9 @@ class LwdBaseScheduler(AsyncScheduler):
         -- the rest are temporarily removed from the waiting queues and
         hidden, then reassembled into their original queues after the step
         (visible-set mechanism). Deferred bookkeeping is isolated as well.
+        When the visible set already covers every live request there is
+        nothing to hide, so the native scheduler runs on the live queues
+        directly and the removal/reassembly passes are skipped.
 
         waiting/kv-holding sources go through native admission
         (allocate/state transition/accounting all intact), running sources
@@ -124,31 +127,55 @@ class LwdBaseScheduler(AsyncScheduler):
         leave this DP no seats at all once the fleet total reaches one
         DP's cap, pinning concurrency at 1/N of the deployment."""
         picked = {self.requests[req_id] for req_id in req_ids}
-        from_running = [req for req in self.running if req in picked]
-        from_waiting = [req for req in self.waiting if req in picked]
-        from_kv_holding = [req for req in self.kv_holding_waiting if req in picked]
-        self.running = [req for req in self.running if req not in picked]
-        self.waiting.remove_requests(from_waiting)
-        self.kv_holding_waiting.remove_requests(from_kv_holding)
-        saved = (
-            self.running,
-            self.waiting,
-            self.kv_holding_waiting,
-            self.deferred_waiting,
+        # Split every queue into its visible part and its hidden part in one
+        # pass each, preserving the native order on both sides.
+        from_running: list[Request] = []
+        hidden_running: list[Request] = []
+        for req in self.running:
+            (from_running if req in picked else hidden_running).append(req)
+        from_waiting: list[Request] = []
+        hidden_waiting: list[Request] = []
+        for req in self.waiting:
+            (from_waiting if req in picked else hidden_waiting).append(req)
+        from_kv_holding: list[Request] = []
+        hidden_kv_holding: list[Request] = []
+        for req in self.kv_holding_waiting:
+            (from_kv_holding if req in picked else hidden_kv_holding).append(req)
+        deferred_picked = {req for req in self.deferred_waiting if req in picked}
+        hidden_deferred = self.deferred_waiting - deferred_picked
+        nothing_hidden = (
+            not hidden_running
+            and not hidden_waiting
+            and not hidden_kv_holding
+            and not hidden_deferred
         )
-        # Put the visible set in place and schedule it alone
-        self.running = from_running
-        self.waiting = self._lwd_new_queue(from_waiting)
-        self.kv_holding_waiting = self._lwd_new_queue(from_kv_holding)
-        self.deferred_waiting = {req for req in saved[3] if req in picked}
         saved_cap = self.max_num_running_reqs
-        hidden = len(saved[0]) if hidden_seats is None else hidden_seats
-        self.max_num_running_reqs = max(0, saved_cap - hidden)
         saved_budget = self.max_num_scheduled_tokens
-        if token_budget_cap is not None:
-            self.max_num_scheduled_tokens = min(saved_budget, max(0, token_budget_cap))
         sched_cfg = self.scheduler_config
         saved_threshold = sched_cfg.long_prefill_token_threshold
+        hidden = len(hidden_running) if hidden_seats is None else hidden_seats
+        saved = None
+        # Keep the full deferred set around the native call: the previous
+        # hide/reassemble restored the whole set and merged the native
+        # mutations on top, so a deferred request native discarded (e.g. a
+        # successfully admitted one) stayed deferred afterwards. Reproduce
+        # that union exactly on both paths.
+        saved_deferred = set(self.deferred_waiting)
+        if not nothing_hidden:
+            # Park the hidden requests and put the visible set in place to
+            # schedule it alone.
+            saved = (
+                hidden_running,
+                self._lwd_new_queue(hidden_waiting),
+                self._lwd_new_queue(hidden_kv_holding),
+            )
+            self.running = from_running
+            self.waiting = self._lwd_new_queue(from_waiting)
+            self.kv_holding_waiting = self._lwd_new_queue(from_kv_holding)
+            self.deferred_waiting = deferred_picked
+        self.max_num_running_reqs = max(0, saved_cap - hidden)
+        if token_budget_cap is not None:
+            self.max_num_scheduled_tokens = min(saved_budget, max(0, token_budget_cap))
         if chunk_threshold is not None:
             sched_cfg.long_prefill_token_threshold = chunk_threshold
         out = None
@@ -168,38 +195,52 @@ class LwdBaseScheduler(AsyncScheduler):
             self.max_num_running_reqs = saved_cap
             self.max_num_scheduled_tokens = saved_budget
             sched_cfg.long_prefill_token_threshold = saved_threshold
-            post = (
-                self.running,
-                self.waiting,
-                self.kv_holding_waiting,
-                self.deferred_waiting,
-            )
-            preempted_req_ids = (
-                (out.preempted_req_ids or set()) if out is not None else set()
-            )
-            preempted: list[Request] = []
-            rest: list[Request] = []
-            for request in post[1]:
-                if request.request_id in preempted_req_ids:
-                    preempted.append(request)
-                else:
-                    rest.append(request)
-            deferred = [request for request in rest if request in post[3]]
-            rest = [request for request in rest if request not in post[3]]
-            (
-                self.running,
-                self.waiting,
-                self.kv_holding_waiting,
-                self.deferred_waiting,
-            ) = saved
-            self.running += post[0]
-            self.waiting.extend(rest)
-            for request in reversed(deferred):
-                self.waiting.prepend_request(request)
-            for request in reversed(preempted):
-                self.waiting.prepend_request(request)
-            self.kv_holding_waiting.prepend_requests(post[2])
-            self.deferred_waiting.update(post[3])
+            post_deferred = self.deferred_waiting
+            if saved is not None:
+                # Reassemble the parked queues with the scheduling results:
+                # still-scheduled requests go after the hidden running,
+                # non-preempted waiting after the hidden waiting, preempted
+                # and deferred requests to the head of the waiting queue.
+                post = (
+                    self.running,
+                    self.waiting,
+                    self.kv_holding_waiting,
+                )
+                preempted_req_ids = (
+                    (out.preempted_req_ids or set()) if out is not None else set()
+                )
+                preempted: list[Request] = []
+                rest: list[Request] = []
+                for request in post[1]:
+                    if request.request_id in preempted_req_ids:
+                        preempted.append(request)
+                    else:
+                        rest.append(request)
+                deferred = [request for request in rest if request in post_deferred]
+                rest = [request for request in rest if request not in post_deferred]
+                (
+                    self.running,
+                    self.waiting,
+                    self.kv_holding_waiting,
+                ) = saved
+                self.running += post[0]
+                self.waiting.extend(rest)
+                for request in reversed(deferred):
+                    self.waiting.prepend_request(request)
+                for request in reversed(preempted):
+                    self.waiting.prepend_request(request)
+                self.kv_holding_waiting.prepend_requests(post[2])
+            else:
+                # Reproduce the previous reassembly's kv ordering: it parked
+                # an empty queue and prepended the visible members, which
+                # reverses their order (prepend_requests prepends each item
+                # in turn). Only needed when there is anything to reverse.
+                if self.kv_holding_waiting:
+                    parked_kv = self._lwd_new_queue([])
+                    parked_kv.prepend_requests(self.kv_holding_waiting)
+                    self.kv_holding_waiting = parked_kv
+            self.deferred_waiting = saved_deferred
+            self.deferred_waiting.update(post_deferred)
         return out
 
     def _free_request(
