@@ -152,6 +152,9 @@ class LwdBaseScheduler(AsyncScheduler):
         if chunk_threshold is not None:
             sched_cfg.long_prefill_token_threshold = chunk_threshold
         out = None
+        trace = getattr(self, "lwd_itl_trace", None)
+        if trace is not None:
+            trace.mark("native_in")
         try:
             out = super().schedule()
             reservations = getattr(self, "lwd_prefix_reservations", None)
@@ -159,6 +162,8 @@ class LwdBaseScheduler(AsyncScheduler):
                 for request_id, num_tokens in out.num_scheduled_tokens.items():
                     if num_tokens > 0:
                         reservations.release(request_id)
+            if trace is not None:
+                trace.mark("native_out")
         finally:
             self.max_num_running_reqs = saved_cap
             self.max_num_scheduled_tokens = saved_budget
